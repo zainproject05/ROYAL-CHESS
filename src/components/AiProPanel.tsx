@@ -555,7 +555,7 @@ export function AiProPanel({ isPermitted, blockedReason, onRunAnalysis }: AiProP
 
   return (
     <aside
-      aria-label="ROYAL INTELLIGENCE CORE V8.0"
+      aria-label="ROYAL INTELLIGENCE CORE V8.1"
       className={`${containerClasses} rc-surface-panel rc-ai-scanner rounded-2xl border border-[#D4AF37]/50 flex flex-col overflow-hidden shadow-2xl`}
     >
       {/* Workstation Header */}
@@ -573,7 +573,7 @@ export function AiProPanel({ isPermitted, blockedReason, onRunAnalysis }: AiProP
                 NNUE V8
               </span>
             </div>
-            <p className="text-[10px] text-[#9297A3] truncate">ROYAL INTELLIGENCE CORE V8.0</p>
+            <p className="text-[10px] text-[#9297A3] truncate">ROYAL INTELLIGENCE CORE V8.1</p>
           </div>
         </div>
 

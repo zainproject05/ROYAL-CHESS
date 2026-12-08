@@ -1,44 +1,68 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { PieceSetSpec } from '../shared/catalog';
+import { TIER_CONFIGS, type AdaptiveTierConfig } from '../lib/perfMonitor';
+import type { ResolvedGraphicsTier } from '../shared/chessTypes';
 import { getMarbleTexture, getWoodTexture } from './textures';
 
 export type PieceTypeChar = 'p' | 'r' | 'n' | 'b' | 'q' | 'k';
+export type PieceLodTier = 'low' | 'medium' | 'high';
 
-const geometryCache = new Map<string, { geo: THREE.BufferGeometry; role: 'body' | 'accent' }[]>();
+export interface MergedPieceGeometryPair {
+  bodyGeo: THREE.BufferGeometry;
+  accentGeo: THREE.BufferGeometry | null;
+}
 
-function makeLathe(points: Array<[number, number]>, segments = 28): THREE.LatheGeometry {
+const mergedGeometryCache = new Map<string, MergedPieceGeometryPair>();
+const materialBundleCache = new Map<string, PieceMaterialBundle>();
+
+function makeLathe(points: Array<[number, number]>, segments = 24): THREE.LatheGeometry {
   const vecs = points.map(([r, y]) => new THREE.Vector2(r, y));
   const geo = new THREE.LatheGeometry(vecs, segments);
   geo.computeVertexNormals();
   return geo;
 }
 
-/**
- * Anatomically sculpted multi-part Knight head:
- * - Curved horse neck & chest muscle contour
- * - Sculpted muzzle, nostrils flare, lower jaw & brow ridge
- * - Sculpted twin pointed ears
- * - Separate raised arched mane crest ridge (rendered with gold/accent material when appropriate)
- */
+function normalizeForMerge(raw: THREE.BufferGeometry): THREE.BufferGeometry {
+  const g = raw.index ? raw.toNonIndexed() : raw.clone();
+  if (!g.getAttribute('normal')) {
+    g.computeVertexNormals();
+  }
+  if (!g.getAttribute('uv')) {
+    const count = g.getAttribute('position').count;
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+  }
+  // Keep only standard attributes so mergeGeometries never rejects mismatched channels
+  for (const attrName of Object.keys(g.attributes)) {
+    if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
+      g.deleteAttribute(attrName);
+    }
+  }
+  raw.dispose();
+  return g;
+}
+
 function createSculptedKnightParts(
-  style: PieceSetSpec['styleVariant']
+  style: PieceSetSpec['styleVariant'],
+  lod: PieceLodTier
 ): { geo: THREE.BufferGeometry; role: 'body' | 'accent' }[] {
   const isFaceted = style === 'obsidian' || style === 'diamond' || style === 'executive';
-  const bevelSegs = isFaceted ? 1 : 4;
+  const bevelSegs = isFaceted || lod === 'low' ? 1 : lod === 'medium' ? 2 : 4;
+  const sphereW = isFaceted || lod === 'low' ? 8 : lod === 'medium' ? 12 : 16;
+  const sphereH = isFaceted || lod === 'low' ? 6 : lod === 'medium' ? 10 : 12;
 
-  // Main head & arched neck silhouette (profile in X-Y plane extruded symmetrically on Z)
   const headShape = new THREE.Shape();
   headShape.moveTo(-0.15, 0.0);
   headShape.lineTo(0.14, 0.0);
-  headShape.quadraticCurveTo(0.18, 0.11, 0.13, 0.22); // Muscular chest curve
-  headShape.quadraticCurveTo(0.11, 0.27, 0.17, 0.31); // Throat hollow into jaw
-  headShape.lineTo(0.24, 0.34); // Lower jaw & chin
-  headShape.quadraticCurveTo(0.29, 0.38, 0.27, 0.44); // Broad muzzle flare
-  headShape.lineTo(0.21, 0.51); // Nostril & upper bridge
-  headShape.quadraticCurveTo(0.12, 0.57, 0.05, 0.62); // Forehead crest
-  headShape.lineTo(0.06, 0.72); // Crown peak
-  headShape.quadraticCurveTo(-0.04, 0.68, -0.1, 0.6); // Occiput
-  headShape.quadraticCurveTo(-0.22, 0.47, -0.23, 0.24); // Swooping arched neck
+  headShape.quadraticCurveTo(0.18, 0.11, 0.13, 0.22);
+  headShape.quadraticCurveTo(0.11, 0.27, 0.17, 0.31);
+  headShape.lineTo(0.24, 0.34);
+  headShape.quadraticCurveTo(0.29, 0.38, 0.27, 0.44);
+  headShape.lineTo(0.21, 0.51);
+  headShape.quadraticCurveTo(0.12, 0.57, 0.05, 0.62);
+  headShape.lineTo(0.06, 0.72);
+  headShape.quadraticCurveTo(-0.04, 0.68, -0.1, 0.6);
+  headShape.quadraticCurveTo(-0.22, 0.47, -0.23, 0.24);
   headShape.quadraticCurveTo(-0.21, 0.08, -0.15, 0.0);
 
   const bodyHead = new THREE.ExtrudeGeometry(headShape, {
@@ -47,32 +71,31 @@ function createSculptedKnightParts(
     bevelThickness: 0.036,
     bevelSize: 0.026,
     bevelSegments: bevelSegs,
+    curveSegments: lod === 'low' ? 6 : lod === 'medium' ? 10 : 12,
   });
   bodyHead.translate(0, 0.19, -0.0725);
   bodyHead.rotateY(Math.PI / 2);
   bodyHead.computeVertexNormals();
 
-  // Snout / Cheek fullness cushion for anatomical 3D relief (avoid flat plank appearance)
-  const cheekGeo = new THREE.SphereGeometry(0.115, isFaceted ? 8 : 16, 12);
+  const cheekGeo = new THREE.SphereGeometry(0.115, sphereW, sphereH);
   cheekGeo.scale(0.86, 1.02, 1.25);
   cheekGeo.translate(0, 0.48, 0.06);
 
-  const muzzleTip = new THREE.SphereGeometry(0.075, isFaceted ? 8 : 14, 12);
+  const muzzleTip = new THREE.SphereGeometry(0.075, sphereW, sphereH);
   muzzleTip.scale(0.88, 0.82, 1.18);
   muzzleTip.translate(0, 0.62, 0.2);
 
-  // Twin pointed horse ears
-  const earGeoL = new THREE.ConeGeometry(0.034, 0.115, isFaceted ? 4 : 8);
+  const earSegs = isFaceted || lod === 'low' ? 4 : 8;
+  const earGeoL = new THREE.ConeGeometry(0.034, 0.115, earSegs);
   earGeoL.rotateX(-0.24);
   earGeoL.rotateZ(0.18);
   earGeoL.translate(-0.052, 0.89, -0.01);
 
-  const earGeoR = new THREE.ConeGeometry(0.034, 0.115, isFaceted ? 4 : 8);
+  const earGeoR = new THREE.ConeGeometry(0.034, 0.115, earSegs);
   earGeoR.rotateX(-0.24);
   earGeoR.rotateZ(-0.18);
   earGeoR.translate(0.052, 0.89, -0.01);
 
-  // Arched sculpted mane crest running along the back of neck up to forelock (accent!)
   const maneShape = new THREE.Shape();
   maneShape.moveTo(-0.19, 0.04);
   maneShape.quadraticCurveTo(-0.25, 0.28, -0.14, 0.56);
@@ -87,7 +110,8 @@ function createSculptedKnightParts(
     bevelEnabled: true,
     bevelThickness: 0.014,
     bevelSize: 0.012,
-    bevelSegments: 2,
+    bevelSegments: lod === 'low' ? 1 : 2,
+    curveSegments: lod === 'low' ? 6 : 10,
   });
   maneCrest.translate(0, 0.19, -0.031);
   maneCrest.rotateY(Math.PI / 2);
@@ -103,16 +127,18 @@ function createSculptedKnightParts(
   ];
 }
 
-function getPieceParts(
+export function getPieceMergedGeometries(
   type: PieceTypeChar,
-  style: PieceSetSpec['styleVariant']
-): { geo: THREE.BufferGeometry; role: 'body' | 'accent' }[] {
-  const key = `${type}_${style}`;
-  const existing = geometryCache.get(key);
+  style: PieceSetSpec['styleVariant'],
+  lod: PieceLodTier = 'high'
+): MergedPieceGeometryPair {
+  const key = `${type}_${style}_${lod}`;
+  const existing = mergedGeometryCache.get(key);
   if (existing) return existing;
 
   const isFaceted = style === 'obsidian' || style === 'diamond';
-  const segs = isFaceted ? 10 : 28;
+  const segs = isFaceted ? 10 : lod === 'low' ? 14 : lod === 'medium' ? 20 : 26;
+  const torusTubular = lod === 'low' ? 6 : 9;
   const slim = style === 'aristocrat' || style === 'executive' ? 0.92 : style === 'roman' ? 1.05 : 1;
   const heightBoost = style === 'aristocrat' ? 1.08 : style === 'renaissance' ? 1.05 : 1;
 
@@ -134,13 +160,12 @@ function getPieceParts(
       ],
       segs
     );
-    const head =
-      isFaceted
-        ? new THREE.DodecahedronGeometry(0.128, 0)
-        : new THREE.SphereGeometry(0.128, segs, 18);
+    const head = isFaceted
+      ? new THREE.DodecahedronGeometry(0.128, 0)
+      : new THREE.SphereGeometry(0.128, segs, lod === 'low' ? 10 : 16);
     head.translate(0, 0.595 * heightBoost, 0);
 
-    const collar = new THREE.TorusGeometry(0.116 * slim, 0.017, 10, segs);
+    const collar = new THREE.TorusGeometry(0.116 * slim, 0.017, torusTubular, segs);
     collar.rotateX(Math.PI / 2);
     collar.translate(0, 0.465 * heightBoost, 0);
 
@@ -180,7 +205,7 @@ function getPieceParts(
       });
     }
 
-    const collar = new THREE.TorusGeometry(0.205 * slim, 0.018, 10, segs);
+    const collar = new THREE.TorusGeometry(0.205 * slim, 0.018, torusTubular, segs);
     collar.rotateX(Math.PI / 2);
     collar.translate(0, 0.6 * heightBoost, 0);
     parts.push({ geo: collar, role: 'accent' });
@@ -197,14 +222,15 @@ function getPieceParts(
       ],
       segs
     );
-    const collar = new THREE.TorusGeometry(0.185 * slim, 0.018, 10, segs);
+    const collar = new THREE.TorusGeometry(0.185 * slim, 0.018, torusTubular, segs);
     collar.rotateX(Math.PI / 2);
     collar.translate(0, 0.208, 0);
 
-    parts.push({ geo: base, role: 'body' }, ...createSculptedKnightParts(style), {
-      geo: collar,
-      role: 'accent',
-    });
+    parts.push(
+      { geo: base, role: 'body' },
+      ...createSculptedKnightParts(style, lod),
+      { geo: collar, role: 'accent' }
+    );
   } else if (type === 'b') {
     const body = makeLathe(
       [
@@ -226,15 +252,14 @@ function getPieceParts(
     );
     const finial = isFaceted
       ? new THREE.OctahedronGeometry(0.052, 0)
-      : new THREE.SphereGeometry(0.05, 16, 12);
+      : new THREE.SphereGeometry(0.05, lod === 'low' ? 10 : 14, lod === 'low' ? 8 : 12);
     finial.translate(0, 0.962 * heightBoost, 0);
 
-    const collar = new THREE.TorusGeometry(0.142 * slim, 0.018, 10, segs);
+    const collar = new THREE.TorusGeometry(0.142 * slim, 0.018, torusTubular, segs);
     collar.rotateX(Math.PI / 2);
     collar.translate(0, 0.61 * heightBoost, 0);
 
-    // Signature diagonal mitre band on Bishop crown
-    const sash = new THREE.TorusGeometry(0.135 * slim, 0.011, 8, 20);
+    const sash = new THREE.TorusGeometry(0.135 * slim, 0.011, 7, lod === 'low' ? 14 : 20);
     sash.rotateZ(0.45);
     sash.translate(0, 0.78 * heightBoost, 0);
 
@@ -269,7 +294,7 @@ function getPieceParts(
       const ang = (i / points) * Math.PI * 2;
       const tip = isFaceted
         ? new THREE.OctahedronGeometry(0.032, 0)
-        : new THREE.SphereGeometry(0.031, 12, 10);
+        : new THREE.SphereGeometry(0.031, lod === 'low' ? 8 : 12, lod === 'low' ? 6 : 10);
       tip.translate(
         Math.cos(ang) * 0.182 * slim,
         0.98 * heightBoost,
@@ -278,22 +303,25 @@ function getPieceParts(
       parts.push({ geo: tip, role: 'accent' });
     }
 
-    const crownBand = new THREE.TorusGeometry(0.185 * slim, 0.017, 10, segs);
+    const crownBand = new THREE.TorusGeometry(0.185 * slim, 0.017, torusTubular, segs);
     crownBand.rotateX(Math.PI / 2);
     crownBand.translate(0, 0.935 * heightBoost, 0);
 
     const orb = isFaceted
       ? new THREE.OctahedronGeometry(0.068, 0)
-      : new THREE.SphereGeometry(0.066, 16, 14);
+      : new THREE.SphereGeometry(0.066, lod === 'low' ? 10 : 14, lod === 'low' ? 8 : 12);
     orb.translate(0, 1.035 * heightBoost, 0);
 
-    const collar = new THREE.TorusGeometry(0.165 * slim, 0.02, 10, segs);
+    const collar = new THREE.TorusGeometry(0.165 * slim, 0.02, torusTubular, segs);
     collar.rotateX(Math.PI / 2);
     collar.translate(0, 0.73 * heightBoost, 0);
 
-    parts.push({ geo: crownBand, role: 'accent' }, { geo: orb, role: 'accent' }, { geo: collar, role: 'accent' });
+    parts.push(
+      { geo: crownBand, role: 'accent' },
+      { geo: orb, role: 'accent' },
+      { geo: collar, role: 'accent' }
+    );
   } else {
-    // King
     const body = makeLathe(
       [
         [0.0, 0.0],
@@ -311,7 +339,7 @@ function getPieceParts(
       ],
       segs
     );
-    const crownBand = new THREE.TorusGeometry(0.195 * slim, 0.019, 10, segs);
+    const crownBand = new THREE.TorusGeometry(0.195 * slim, 0.019, torusTubular, segs);
     crownBand.rotateX(Math.PI / 2);
     crownBand.translate(0, 1.015 * heightBoost, 0);
 
@@ -320,7 +348,7 @@ function getPieceParts(
     const crossH = new THREE.BoxGeometry(0.16, 0.054, 0.056);
     crossH.translate(0, 1.175 * heightBoost, 0);
 
-    const collar = new THREE.TorusGeometry(0.175 * slim, 0.022, 10, segs);
+    const collar = new THREE.TorusGeometry(0.175 * slim, 0.022, torusTubular, segs);
     collar.rotateX(Math.PI / 2);
     collar.translate(0, 0.79 * heightBoost, 0);
 
@@ -333,14 +361,35 @@ function getPieceParts(
     );
   }
 
-  // Base pedestal fillet ring for signature Royal Chess contrast
-  const baseRing = new THREE.TorusGeometry(type === 'p' ? 0.22 : 0.255, 0.013, 8, segs);
+  const baseRing = new THREE.TorusGeometry(type === 'p' ? 0.22 : 0.255, 0.013, torusTubular, segs);
   baseRing.rotateX(Math.PI / 2);
   baseRing.translate(0, 0.052, 0);
   parts.push({ geo: baseRing, role: 'accent' });
 
-  geometryCache.set(key, parts);
-  return parts;
+  const bodyGeos = parts.filter((p) => p.role === 'body').map((p) => normalizeForMerge(p.geo));
+  const accentGeos = parts.filter((p) => p.role === 'accent').map((p) => normalizeForMerge(p.geo));
+
+  const bodyGeo =
+    bodyGeos.length === 1 ? bodyGeos[0] : (mergeGeometries(bodyGeos, false) ?? bodyGeos[0]);
+  if (bodyGeos.length > 1) {
+    for (const g of bodyGeos) {
+      if (g !== bodyGeo) g.dispose();
+    }
+  }
+
+  let accentGeo: THREE.BufferGeometry | null = null;
+  if (accentGeos.length === 1) {
+    accentGeo = accentGeos[0];
+  } else if (accentGeos.length > 1) {
+    accentGeo = mergeGeometries(accentGeos, false) ?? accentGeos[0];
+    for (const g of accentGeos) {
+      if (g !== accentGeo) g.dispose();
+    }
+  }
+
+  const merged: MergedPieceGeometryPair = { bodyGeo, accentGeo };
+  mergedGeometryCache.set(key, merged);
+  return merged;
 }
 
 export interface PieceMaterialBundle {
@@ -351,7 +400,16 @@ export interface PieceMaterialBundle {
   dispose: () => void;
 }
 
-export function createPieceMaterials(pieceSet: PieceSetSpec, isSoftwareGl: boolean): PieceMaterialBundle {
+export function getCachedPieceMaterials(
+  pieceSet: PieceSetSpec,
+  tier: ResolvedGraphicsTier,
+  isSoftwareGl: boolean
+): PieceMaterialBundle {
+  const key = `${pieceSet.id}_${tier}_${isSoftwareGl ? 'sw' : 'hw'}`;
+  const existing = materialBundleCache.get(key);
+  if (existing) return existing;
+
+  const cfg: AdaptiveTierConfig = TIER_CONFIGS[tier];
   const isStone =
     pieceSet.styleVariant === 'sovereign' ||
     pieceSet.styleVariant === 'emerald' ||
@@ -363,44 +421,63 @@ export function createPieceMaterials(pieceSet: PieceSetSpec, isSoftwareGl: boole
     pieceSet.styleVariant === 'tournament';
 
   const whiteTex = isStone
-    ? getMarbleTexture(pieceSet.whitePrimary, '#C9BFAD', 4)
+    ? getMarbleTexture(pieceSet.whitePrimary, '#C9BFAD', 4, cfg.textureSize)
     : isWood
-      ? getWoodTexture(pieceSet.whitePrimary, '#B89E74', 4)
+      ? getWoodTexture(pieceSet.whitePrimary, '#B89E74', 4, cfg.textureSize)
       : null;
 
   const blackTex = isStone
-    ? getMarbleTexture(pieceSet.blackPrimary, '#14171D', 4)
+    ? getMarbleTexture(pieceSet.blackPrimary, '#14171D', 4, cfg.textureSize)
     : isWood
-      ? getWoodTexture(pieceSet.blackPrimary, '#0E0A08', 4)
+      ? getWoodTexture(pieceSet.blackPrimary, '#0E0A08', 4, cfg.textureSize)
       : null;
 
   const isCrystal = Boolean(pieceSet.transmission && pieceSet.transmission > 0);
+  const usePhysical = cfg.enableClearcoat && !isSoftwareGl;
 
-  const whiteMat = new THREE.MeshPhysicalMaterial({
-    color: whiteTex ? new THREE.Color('#ffffff') : new THREE.Color(pieceSet.whitePrimary),
-    map: whiteTex,
-    roughness: pieceSet.roughness,
-    metalness: pieceSet.metalness,
-    clearcoat: pieceSet.clearcoat,
-    clearcoatRoughness: 0.14,
-    transparent: isCrystal,
-    opacity: isCrystal ? (isSoftwareGl ? 0.78 : 0.9) : 1,
-    transmission: isCrystal && !isSoftwareGl ? pieceSet.transmission : 0,
-    ior: 1.54,
-  });
+  const whiteMat = usePhysical
+    ? new THREE.MeshPhysicalMaterial({
+        color: whiteTex ? new THREE.Color('#ffffff') : new THREE.Color(pieceSet.whitePrimary),
+        map: whiteTex,
+        roughness: pieceSet.roughness,
+        metalness: pieceSet.metalness,
+        clearcoat: pieceSet.clearcoat,
+        clearcoatRoughness: 0.14,
+        transparent: isCrystal,
+        opacity: isCrystal ? 0.9 : 1,
+        transmission: isCrystal && cfg.enableTransmission ? pieceSet.transmission : 0,
+        ior: 1.54,
+      })
+    : new THREE.MeshStandardMaterial({
+        color: whiteTex ? new THREE.Color('#ffffff') : new THREE.Color(pieceSet.whitePrimary),
+        map: whiteTex,
+        roughness: pieceSet.roughness,
+        metalness: pieceSet.metalness,
+        transparent: isCrystal,
+        opacity: isCrystal ? 0.8 : 1,
+      });
 
-  const blackMat = new THREE.MeshPhysicalMaterial({
-    color: blackTex ? new THREE.Color('#ffffff') : new THREE.Color(pieceSet.blackPrimary),
-    map: blackTex,
-    roughness: Math.min(0.65, pieceSet.roughness + 0.04),
-    metalness: pieceSet.metalness,
-    clearcoat: pieceSet.clearcoat,
-    clearcoatRoughness: 0.16,
-    transparent: isCrystal,
-    opacity: isCrystal ? (isSoftwareGl ? 0.82 : 0.92) : 1,
-    transmission: isCrystal && !isSoftwareGl ? (pieceSet.transmission ?? 0) * 0.7 : 0,
-    ior: 1.54,
-  });
+  const blackMat = usePhysical
+    ? new THREE.MeshPhysicalMaterial({
+        color: blackTex ? new THREE.Color('#ffffff') : new THREE.Color(pieceSet.blackPrimary),
+        map: blackTex,
+        roughness: Math.min(0.65, pieceSet.roughness + 0.04),
+        metalness: pieceSet.metalness,
+        clearcoat: pieceSet.clearcoat,
+        clearcoatRoughness: 0.16,
+        transparent: isCrystal,
+        opacity: isCrystal ? 0.92 : 1,
+        transmission: isCrystal && cfg.enableTransmission ? (pieceSet.transmission ?? 0) * 0.7 : 0,
+        ior: 1.54,
+      })
+    : new THREE.MeshStandardMaterial({
+        color: blackTex ? new THREE.Color('#ffffff') : new THREE.Color(pieceSet.blackPrimary),
+        map: blackTex,
+        roughness: Math.min(0.65, pieceSet.roughness + 0.04),
+        metalness: pieceSet.metalness,
+        transparent: isCrystal,
+        opacity: isCrystal ? 0.84 : 1,
+      });
 
   const whiteAccentMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(pieceSet.whiteAccent),
@@ -414,7 +491,7 @@ export function createPieceMaterials(pieceSet: PieceSetSpec, isSoftwareGl: boole
     roughness: 0.22,
   });
 
-  return {
+  const bundle: PieceMaterialBundle = {
     whiteMat,
     blackMat,
     whiteAccentMat,
@@ -426,6 +503,20 @@ export function createPieceMaterials(pieceSet: PieceSetSpec, isSoftwareGl: boole
       blackAccentMat.dispose();
     },
   };
+  materialBundleCache.set(key, bundle);
+  return bundle;
+}
+
+export function clearPieceCaches(): void {
+  for (const pair of mergedGeometryCache.values()) {
+    pair.bodyGeo.dispose();
+    pair.accentGeo?.dispose();
+  }
+  mergedGeometryCache.clear();
+  for (const bundle of materialBundleCache.values()) {
+    bundle.dispose();
+  }
+  materialBundleCache.clear();
 }
 
 export function buildChessPieceGroup(
@@ -433,19 +524,26 @@ export function buildChessPieceGroup(
   color: 'w' | 'b',
   pieceSet: PieceSetSpec,
   mats: PieceMaterialBundle,
-  castShadow: boolean
+  castShadow: boolean,
+  lod: PieceLodTier = 'high',
+  receiveShadow = true
 ): THREE.Group {
   const group = new THREE.Group();
-  const parts = getPieceParts(type, pieceSet.styleVariant);
+  const { bodyGeo, accentGeo } = getPieceMergedGeometries(type, pieceSet.styleVariant, lod);
   const bodyMat = color === 'w' ? mats.whiteMat : mats.blackMat;
   const accentMat = color === 'w' ? mats.whiteAccentMat : mats.blackAccentMat;
 
-  parts.forEach((part) => {
-    const mesh = new THREE.Mesh(part.geo, part.role === 'accent' ? accentMat : bodyMat);
-    mesh.castShadow = castShadow;
-    mesh.receiveShadow = true;
-    group.add(mesh);
-  });
+  const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
+  bodyMesh.castShadow = castShadow;
+  bodyMesh.receiveShadow = receiveShadow;
+  group.add(bodyMesh);
+
+  if (accentGeo) {
+    const accentMesh = new THREE.Mesh(accentGeo, accentMat);
+    accentMesh.castShadow = castShadow;
+    accentMesh.receiveShadow = receiveShadow;
+    group.add(accentMesh);
+  }
 
   // Knights face toward opponent
   if (type === 'n') {

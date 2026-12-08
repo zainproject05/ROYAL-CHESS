@@ -1,4 +1,6 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
+import { Chess } from 'chess.js';
+import { perfMonitor } from '../lib/perfMonitor';
 import { getAccessToken, getSupabaseClient } from '../lib/supabase';
 import type { SystemDiagnosticsReport } from '../types/database.types';
 import type {
@@ -23,6 +25,7 @@ async function apiGet<T>(path: string): Promise<T> {
   if (!token) {
     throw new Error('Sign in with Google to access authenticated endpoints.');
   }
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const res = await fetch(path, {
     method: 'GET',
     headers: {
@@ -30,17 +33,20 @@ async function apiGet<T>(path: string): Promise<T> {
     },
   });
   const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
+  const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+  perfMonitor.recordApiRtt(elapsed);
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);
   }
   return data;
 }
 
-async function apiPost<T>(path: string, body: Record<string, unknown>): Promise<T> {
+async function apiPost<T>(path: string, body: Record<string, unknown>, isMove = false): Promise<T> {
   const token = await getAccessToken();
   if (!token) {
     throw new Error('Sign in with Google to perform online multiplayer actions.');
   }
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const res = await fetch(path, {
     method: 'POST',
     headers: {
@@ -50,13 +56,18 @@ async function apiPost<T>(path: string, body: Record<string, unknown>): Promise<
     body: JSON.stringify(body),
   });
   const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
+  const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+  perfMonitor.recordApiRtt(elapsed);
+  if (isMove) {
+    perfMonitor.recordMoveRtt(elapsed);
+  }
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);
   }
   return data;
 }
 
-function generateMoveIdempotencyKey(gameId: string, expectedSeq: number): string {
+export function generateMoveIdempotencyKey(gameId: string, expectedSeq: number): string {
   try {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
       return `mv_${expectedSeq}_${crypto.randomUUID()}`;
@@ -67,6 +78,137 @@ function generateMoveIdempotencyKey(gameId: string, expectedSeq: number): string
   return `mv_${gameId.slice(0, 8)}_${expectedSeq}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function inferMoveDeltaFromFens(
+  prevFen: string,
+  nextFen: string,
+  seq: number,
+  byColor: PieceColor,
+  timestampMs: number
+): ChessMoveRecord | null {
+  try {
+    const chess = new Chess(prevFen);
+    const legal = chess.moves({ verbose: true });
+    for (const m of legal) {
+      const sim = new Chess(prevFen);
+      const res = sim.move({ from: m.from, to: m.to, promotion: m.promotion });
+      if (res && sim.fen() === nextFen) {
+        return {
+          seq,
+          san: res.san,
+          from: res.from,
+          to: res.to,
+          promotion: res.promotion as ChessMoveRecord['promotion'],
+          captured: res.captured,
+          fen: nextFen,
+          byColor,
+          timestampMs,
+        };
+      }
+    }
+  } catch {
+    // Fallback gracefully if non-standard FEN diff
+  }
+  return null;
+}
+
+export type RealtimeReconcileOutcome =
+  | { kind: 'ignore' }
+  | { kind: 'patched'; game: ServerGameState }
+  | { kind: 'needs_sync' };
+
+/**
+ * Reconciles an incoming Supabase Realtime `games` UPDATE row directly onto
+ * the current active match state, avoiding redundant `/api/games/action` sync
+ * HTTP roundtrips during normal sequential play while falling back cleanly on sequence gaps.
+ */
+export function reconcileRealtimeGameRow(
+  currentGame: ServerGameState | null,
+  row: Record<string, unknown>,
+  moveDeltaCache?: Map<number, ChessMoveRecord>
+): RealtimeReconcileOutcome {
+  const rowId = String(row.id || '');
+  if (!currentGame || currentGame.id !== rowId) {
+    return { kind: 'needs_sync' };
+  }
+
+  const rowSeq = Number(row.move_seq ?? 0);
+  const rowStatus = String(row.status || 'active') as ServerGameState['status'];
+  const rowDrawOffer = (row.draw_offer_by as PieceColor | null) ?? null;
+  const rowRematch = Array.isArray(row.rematch_requests)
+    ? row.rematch_requests.map(String)
+    : currentGame.rematchRequests;
+
+  // Stale move sequence relative to client
+  if (rowStatus === 'active' && currentGame.status === 'active' && rowSeq < currentGame.moveSeq) {
+    return { kind: 'ignore' };
+  }
+
+  // Same sequence number: only patch metadata changes (draw offers, rematch requests) or ignore self-echo
+  if (rowSeq === currentGame.moveSeq && rowStatus === currentGame.status) {
+    const sameDraw = currentGame.drawOfferBy === rowDrawOffer;
+    const sameRematch =
+      currentGame.rematchRequests.length === rowRematch.length &&
+      currentGame.rematchRequests.every((v, idx) => v === rowRematch[idx]);
+    if (sameDraw && sameRematch) {
+      return { kind: 'ignore' };
+    }
+    return {
+      kind: 'patched',
+      game: {
+        ...currentGame,
+        drawOfferBy: rowDrawOffer,
+        rematchRequests: rowRematch,
+      },
+    };
+  }
+
+  // Missed intermediate moves -> trigger full authoritative sync
+  if (rowSeq > currentGame.moveSeq + 1) {
+    return { kind: 'needs_sync' };
+  }
+
+  // Sequential single-move advance or completion update: patch directly in-memory!
+  const rowFen = String(row.fen || currentGame.fen);
+  const rowTurn = (String(row.turn || 'w') as PieceColor) || 'w';
+  const lastMoveAtMs = row.last_move_at ? Date.parse(String(row.last_move_at)) : Date.now();
+  let nextMoves = currentGame.moves;
+
+  if (rowSeq === currentGame.moveSeq + 1) {
+    const byColor: PieceColor = rowTurn === 'w' ? 'b' : 'w';
+    const cachedMove =
+      moveDeltaCache?.get(rowSeq) ??
+      inferMoveDeltaFromFens(currentGame.fen, rowFen, rowSeq, byColor, lastMoveAtMs);
+    if (cachedMove) {
+      nextMoves = [...currentGame.moves, cachedMove];
+    } else {
+      return { kind: 'needs_sync' };
+    }
+  }
+
+  const patched: ServerGameState = {
+    ...currentGame,
+    fen: rowFen,
+    pgn: String(row.pgn ?? currentGame.pgn),
+    turn: rowTurn,
+    status: rowStatus,
+    moveSeq: rowSeq,
+    moves: nextMoves,
+    fenHistory: Array.isArray(row.fen_history)
+      ? row.fen_history.map(String)
+      : [...currentGame.fenHistory],
+    whiteRemainingMs: Number(row.white_remaining_ms ?? currentGame.whiteRemainingMs),
+    blackRemainingMs: Number(row.black_remaining_ms ?? currentGame.blackRemainingMs),
+    lastMoveAtMs,
+    completedAtMs: row.completed_at ? Date.parse(String(row.completed_at)) : currentGame.completedAtMs,
+    winner: (row.winner as ServerGameState['winner']) ?? currentGame.winner,
+    resultReason: String(row.result_reason ?? currentGame.resultReason),
+    drawOfferBy: rowDrawOffer,
+    rematchRequests: rowRematch,
+  };
+
+  return { kind: 'patched', game: patched };
+}
+
 class RealtimeMultiplayerService {
   private userChannel: RealtimeChannel | null = null;
   private gameChannel: RealtimeChannel | null = null;
@@ -75,6 +217,7 @@ class RealtimeMultiplayerService {
   private currentUid: string | null = null;
   private currentUsername = 'Player';
   private currentPresenceStatus: 'online' | 'ingame' = 'online';
+  private moveDeltaCache = new Map<number, ChessMoveRecord>();
   private syncInFlight = new Map<
     string,
     Promise<{ game: ServerGameState; messages: ChatMessage[]; serverNowMs: number }>
@@ -93,6 +236,7 @@ class RealtimeMultiplayerService {
     this.roomChannel = null;
     this.presenceChannel = null;
     this.currentUid = null;
+    this.moveDeltaCache.clear();
     this.syncInFlight.clear();
   }
 
@@ -219,6 +363,7 @@ class RealtimeMultiplayerService {
   subscribeActiveGame(
     gameId: string,
     callbacks: {
+      getCurrentGame: () => ServerGameState | null;
       onGameUpdate: (game: ServerGameState, serverNowMs: number) => void;
       onChatMessage: (msg: ChatMessage) => void;
       onConnectionState: (state: 'connected' | 'reconnecting' | 'disconnected') => void;
@@ -230,21 +375,55 @@ class RealtimeMultiplayerService {
       void sb.removeChannel(this.gameChannel);
       this.gameChannel = null;
     }
+    this.moveDeltaCache.clear();
 
     this.gameChannel = sb
       .channel(`game:${gameId}`)
       .on(
         'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'games', filter: `id=eq.${gameId}` },
-        async () => {
-          const synced = await this.syncGame(gameId).catch(() => null);
-          if (synced?.game) callbacks.onGameUpdate(synced.game, synced.serverNowMs);
+        { event: 'INSERT', schema: 'public', table: 'game_moves', filter: `game_id=eq.${gameId}` },
+        (payload) => {
+          const row = payload.new as Record<string, unknown>;
+          const seq = Number(row.seq ?? 0);
+          if (!seq) return;
+          const playedAtMs = row.played_at ? Date.parse(String(row.played_at)) : Date.now();
+          perfMonitor.recordRealtimeDelivery(Date.now() - playedAtMs);
+
+          this.moveDeltaCache.set(seq, {
+            seq,
+            san: String(row.san || ''),
+            from: String(row.from_sq || ''),
+            to: String(row.to_sq || ''),
+            promotion: (row.promotion as ChessMoveRecord['promotion']) || undefined,
+            captured: row.captured ? String(row.captured) : undefined,
+            fen: String(row.fen_after || ''),
+            byColor: (row.by_color as PieceColor) || 'w',
+            timestampMs: playedAtMs,
+          });
+
+          const cur = callbacks.getCurrentGame();
+          if (cur && cur.id === gameId && seq > cur.moveSeq + 1) {
+            void this.syncGame(gameId)
+              .then((synced) => callbacks.onGameUpdate(synced.game, synced.serverNowMs))
+              .catch(() => {});
+          }
         }
       )
       .on(
         'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'game_moves', filter: `game_id=eq.${gameId}` },
-        async () => {
+        { event: 'UPDATE', schema: 'public', table: 'games', filter: `id=eq.${gameId}` },
+        async (payload) => {
+          const row = payload.new as Record<string, unknown>;
+          if (row.last_move_at) {
+            perfMonitor.recordRealtimeDelivery(Date.now() - Date.parse(String(row.last_move_at)));
+          }
+          const cur = callbacks.getCurrentGame();
+          const outcome = reconcileRealtimeGameRow(cur, row, this.moveDeltaCache);
+          if (outcome.kind === 'ignore') return;
+          if (outcome.kind === 'patched') {
+            callbacks.onGameUpdate(outcome.game, Date.now());
+            return;
+          }
           const synced = await this.syncGame(gameId).catch(() => null);
           if (synced?.game) callbacks.onGameUpdate(synced.game, synced.serverNowMs);
         }
@@ -265,10 +444,16 @@ class RealtimeMultiplayerService {
         }
       )
       .subscribe((status) => {
-        if (status === 'SUBSCRIBED') callbacks.onConnectionState('connected');
-        else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT')
+        if (status === 'SUBSCRIBED') {
+          perfMonitor.setConnectionState('connected');
+          callbacks.onConnectionState('connected');
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          perfMonitor.setConnectionState('reconnecting');
           callbacks.onConnectionState('reconnecting');
-        else if (status === 'CLOSED') callbacks.onConnectionState('disconnected');
+        } else if (status === 'CLOSED') {
+          perfMonitor.setConnectionState('disconnected');
+          callbacks.onConnectionState('disconnected');
+        }
       });
   }
 
@@ -278,6 +463,7 @@ class RealtimeMultiplayerService {
       void sb.removeChannel(this.gameChannel);
       this.gameChannel = null;
     }
+    this.moveDeltaCache.clear();
   }
 
   subscribeRoom(
@@ -357,7 +543,7 @@ class RealtimeMultiplayerService {
     idempotencyKey?: string;
   }): Promise<{ game: ServerGameState; move: ChessMoveRecord; serverNowMs: number }> {
     const key = params.idempotencyKey || generateMoveIdempotencyKey(params.gameId, params.expectedSeq);
-    return apiPost('/api/games/move', { ...params, idempotencyKey: key });
+    return apiPost('/api/games/move', { ...params, idempotencyKey: key }, true);
   }
 
   async performGameAction(

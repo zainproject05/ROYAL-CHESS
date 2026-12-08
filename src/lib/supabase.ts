@@ -1,10 +1,20 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type Session, type SupabaseClient } from '@supabase/supabase-js';
+import {
+  buildOAuthRedirectUrl,
+  stripProcessedOAuthParams,
+  SUPABASE_PROJECT_REF,
+} from '../shared/urlConfig';
 
-const EXPECTED_PROJECT_REF = 'sawghziqrnrzeaylpykg';
+const EXPECTED_PROJECT_REF = SUPABASE_PROJECT_REF;
 
-const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
+const supabaseUrl =
+  (typeof import.meta !== 'undefined' && import.meta.env
+    ? (import.meta.env.VITE_SUPABASE_URL as string | undefined)
+    : undefined)?.trim() || '';
 const supabaseKey =
-  (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined)?.trim() || '';
+  (typeof import.meta !== 'undefined' && import.meta.env
+    ? (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined)
+    : undefined)?.trim() || '';
 
 export const isSupabaseConfigured = Boolean(
   supabaseUrl &&
@@ -72,6 +82,40 @@ export function isEmbeddedIframe(): boolean {
   }
 }
 
+export function getCurrentOAuthRedirectUrl(): string {
+  const browserOrigin = typeof window !== 'undefined' ? window.location.origin : undefined;
+  const viteAppUrl = (import.meta.env.VITE_APP_URL as string | undefined)?.trim();
+  return buildOAuthRedirectUrl(browserOrigin, viteAppUrl);
+}
+
+/**
+ * Awaits Supabase's built-in PKCE initialization (`detectSessionInUrl: true`) once,
+ * cleans processed OAuth query/hash params from the browser URL so reloads never
+ * re-attempt code exchange, and returns the initialized session + any OAuth error.
+ */
+export async function resolveInitialSupabaseSession(client: SupabaseClient): Promise<{
+  session: Session | null;
+  oauthError: string | null;
+}> {
+  const { data, error } = await client.auth.getSession();
+  let oauthError: string | null = error?.message || null;
+
+  if (typeof window !== 'undefined') {
+    const cleaned = stripProcessedOAuthParams(window.location.href);
+    if (cleaned.oauthError && !oauthError) {
+      oauthError = cleaned.oauthError;
+    }
+    if (cleaned.hadOAuthParams && cleaned.cleanedHref !== window.location.href) {
+      window.history.replaceState({}, document.title, cleaned.cleanedHref);
+    }
+  }
+
+  return {
+    session: data.session ?? null,
+    oauthError,
+  };
+}
+
 export async function signInWithGoogleOAuth(): Promise<{
   mode: 'redirect' | 'external_tab';
   url?: string;
@@ -82,7 +126,7 @@ export async function signInWithGoogleOAuth(): Promise<{
       'Supabase is not configured yet. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY to enable Google Sign-In and online multiplayer.'
     );
   }
-  const redirectTo = `${window.location.origin}${window.location.pathname}${window.location.search}`;
+  const redirectTo = getCurrentOAuthRedirectUrl();
   const embedded = isEmbeddedIframe();
 
   const { data, error } = await client.auth.signInWithOAuth({

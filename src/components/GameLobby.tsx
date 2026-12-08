@@ -28,6 +28,7 @@ import {
   updateOnlineStatus,
 } from '../services/supabaseService';
 import { signOutSupabase } from '../lib/supabase';
+import { buildRoomInviteUrl } from '../shared/urlConfig';
 import {
   BOT_LEVELS,
   ENDGAME_DRILLS,
@@ -217,7 +218,8 @@ export function GameLobby({
   };
 
   const handleCopyInvite = async (code: string) => {
-    const url = `${window.location.origin}/?room=${code}`;
+    const viteAppUrl = (import.meta.env.VITE_APP_URL as string | undefined)?.trim();
+    const url = buildRoomInviteUrl(code, window.location.origin, viteAppUrl);
     try {
       await navigator.clipboard.writeText(url);
       setCopiedCode(true);

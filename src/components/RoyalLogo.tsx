@@ -50,7 +50,7 @@ export function RoyalLogo({
           </span>
           {showEdition && (
             <span className="text-[10px] tracking-[0.2em] text-[#9297A3] uppercase block mt-1 whitespace-nowrap">
-              Grandmaster Luxury Edition V8.0
+              Grandmaster Luxury Edition V9.0
             </span>
           )}
         </div>

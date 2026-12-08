@@ -160,7 +160,7 @@ export function AiProGateModal() {
           </motion.div>
 
           <p className="text-[11px] font-mono tracking-[0.24em] text-[#D4AF37] uppercase">
-            ROYAL INTELLIGENCE CORE V8.0
+            ROYAL INTELLIGENCE CORE V8.1
           </p>
           <h2 className="font-display text-xl sm:text-2xl font-bold tracking-wide text-[#F4F4F5] mt-1">
             ROYAL CHESS AI PRO

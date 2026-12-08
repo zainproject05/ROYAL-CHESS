@@ -16,7 +16,7 @@ import { StudioView } from './components/StudioView';
 import { audioEngine } from './lib/audioEngine';
 import { botController } from './lib/botController';
 import { selectCandidateByProfile, stockfishService } from './lib/stockfishService';
-import { getSupabaseClient, signInWithGoogleOAuth } from './lib/supabase';
+import { getSupabaseClient, resolveInitialSupabaseSession, signInWithGoogleOAuth } from './lib/supabase';
 import { voiceAssistant } from './lib/voiceAssistant';
 import { realtimeMultiplayer } from './services/realtimeMultiplayer';
 import {
@@ -227,6 +227,8 @@ function AppContent() {
   } = useGameStore();
 
   const pendingRoomCodeRef = useRef<string | null>(null);
+  const activeSyncedUidRef = useRef<string | null>(null);
+  const syncInFlightRef = useRef<Promise<void> | null>(null);
   const refreshedCompletedGameRef = useRef<string>('');
   const localConfigRef = useRef<TimeControl>(TIME_CONTROLS[4]);
   const botConfigRef = useRef<{
@@ -602,19 +604,21 @@ function AppContent() {
     const params = new URLSearchParams(window.location.search);
     const roomParam = params.get('room');
     if (roomParam) {
-      const cleanCode = roomParam.trim().toUpperCase();
-      pendingRoomCodeRef.current = cleanCode;
-      try {
-        window.sessionStorage.setItem('rc_pending_room_code', cleanCode);
-      } catch {
-        // Ignore storage errors
+      const cleanCode = roomParam.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (cleanCode.length >= 4) {
+        pendingRoomCodeRef.current = cleanCode;
+        try {
+          window.sessionStorage.setItem('rc_pending_room_code', cleanCode);
+        } catch {
+          // Ignore storage errors
+        }
+        setScreen('lobby');
       }
-      setScreen('lobby');
     } else {
       try {
         const storedCode = window.sessionStorage.getItem('rc_pending_room_code');
         if (storedCode) {
-          pendingRoomCodeRef.current = storedCode.trim().toUpperCase();
+          pendingRoomCodeRef.current = storedCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
         }
       } catch {
         // Ignore storage errors
@@ -724,6 +728,7 @@ function AppContent() {
           // Non-fatal active match recovery skip
         }
       } catch (err) {
+        activeSyncedUidRef.current = null;
         if (!cancelled) {
           setAuthLoading(false);
           setAuthState({ authReady: true, uid: null, publicProfile: null });
@@ -735,7 +740,23 @@ function AppContent() {
       }
     };
 
+    const ensureSessionSynced = (targetUid: string, displayNameHint?: string) => {
+      if (activeSyncedUidRef.current === targetUid) {
+        return syncInFlightRef.current ?? Promise.resolve();
+      }
+      activeSyncedUidRef.current = targetUid;
+      const promise = syncAuthenticatedSession(displayNameHint).finally(() => {
+        if (syncInFlightRef.current === promise) {
+          syncInFlightRef.current = null;
+        }
+      });
+      syncInFlightRef.current = promise;
+      return promise;
+    };
+
     const handleSignedOut = () => {
+      activeSyncedUidRef.current = null;
+      syncInFlightRef.current = null;
       realtimeMultiplayer.disconnectAll();
       clearAiProSession();
       voiceAssistant.stop();
@@ -750,33 +771,53 @@ function AppContent() {
       setOnlineUsersMap({});
     };
 
-    void sb.auth.getSession().then(({ data }) => {
+    void resolveInitialSupabaseSession(sb).then(({ session, oauthError }) => {
       if (cancelled) return;
-      if (!data.session?.user) {
+      if (oauthError) {
+        showToast(`Google Sign-In did not complete: ${oauthError}`, 'error');
+      }
+      if (!session?.user) {
         handleSignedOut();
       } else {
         const hint =
-          (data.session.user.user_metadata?.full_name as string | undefined) ||
-          data.session.user.email?.split('@')[0];
-        void syncAuthenticatedSession(hint);
+          (session.user.user_metadata?.full_name as string | undefined) ||
+          session.user.email?.split('@')[0];
+        void ensureSessionSynced(session.user.id, hint);
       }
     });
 
     const { data: authSub } = sb.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_OUT' || !session?.user) {
+      if (cancelled) return;
+      if (event === 'SIGNED_OUT') {
         handleSignedOut();
         return;
       }
-      if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
+      if (!session?.user) {
+        if (event !== 'INITIAL_SESSION') {
+          handleSignedOut();
+        }
+        return;
+      }
+      if (event === 'TOKEN_REFRESHED' && activeSyncedUidRef.current === session.user.id) {
+        return;
+      }
+      if (
+        event === 'INITIAL_SESSION' ||
+        event === 'SIGNED_IN' ||
+        event === 'USER_UPDATED' ||
+        event === 'TOKEN_REFRESHED'
+      ) {
         const hint =
           (session.user.user_metadata?.full_name as string | undefined) ||
           session.user.email?.split('@')[0];
-        void syncAuthenticatedSession(hint);
+        void ensureSessionSynced(session.user.id, hint);
       }
     });
 
     return () => {
       cancelled = true;
+      activeSyncedUidRef.current = null;
+      syncInFlightRef.current = null;
       authSub.subscription.unsubscribe();
       realtimeMultiplayer.disconnectAll();
     };

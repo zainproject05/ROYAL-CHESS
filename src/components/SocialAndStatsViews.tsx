@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  Gauge,
   Globe,
   History,
   Layers,
@@ -27,6 +28,13 @@ import {
   XCircle,
 } from 'lucide-react';
 import { audioEngine } from '../lib/audioEngine';
+import {
+  getAnimationPresetFromSpeed,
+  getSpeedFromAnimationPreset,
+  normalizeGraphicsPreset,
+  perfMonitor,
+  saveLocalPerformancePrefs,
+} from '../lib/perfMonitor';
 import { getSupabaseConfigInfo } from '../lib/supabase';
 import { realtimeMultiplayer } from '../services/realtimeMultiplayer';
 import {
@@ -52,6 +60,7 @@ import type { SystemDiagnosticsReport } from '../types/database.types';
 import { ACHIEVEMENT_DEFS, TRANSLATIONS } from '../shared/catalog';
 import {
   TIME_CONTROLS,
+  type AnimationPreset,
   type GraphicsQuality,
   type MatchHistoryDoc,
   type PublicProfile,
@@ -1210,6 +1219,57 @@ export function ProfileView({ onGoogleSignIn }: { onGoogleSignIn: () => void }) 
   );
 }
 
+function PerformanceDiagnosticsCard() {
+  const snap = useSyncExternalStore(
+    (cb) => perfMonitor.subscribe(cb),
+    () => perfMonitor.getSnapshot()
+  );
+
+  const metrics: Array<[string, string]> = [
+    ['Live FPS', snap.fps > 0 ? String(snap.fps) : 'Idle / Paused'],
+    ['Average FPS', snap.avgFps > 0 ? String(snap.avgFps) : '—'],
+    ['Frame Time', snap.frameTimeMs > 0 ? `${snap.frameTimeMs} ms` : '0 ms (Idle)'],
+    ['Frame Time p95', snap.frameTimeP95Ms > 0 ? `${snap.frameTimeP95Ms} ms` : '—'],
+    ['Graphics Preset', snap.activePreset.toUpperCase()],
+    ['Resolved Tier', snap.resolvedTier.toUpperCase()],
+    ['Pixel Ratio (DPR)', snap.dpr.toFixed(2)],
+    ['Draw Calls', String(snap.drawCalls)],
+    ['Triangles', snap.triangles.toLocaleString()],
+    ['Geometries / Textures', `${snap.geometries} / ${snap.textures}`],
+    ['JS Heap', snap.jsHeapMb !== null ? `${snap.jsHeapMb} MB` : 'Unavailable'],
+    ['Last API RTT', snap.lastApiRttMs !== null ? `${snap.lastApiRttMs} ms` : 'No API calls yet'],
+    ['Last Move RTT', snap.lastMoveRttMs !== null ? `${snap.lastMoveRttMs} ms` : 'No online moves yet'],
+    [
+      'Realtime Delivery',
+      snap.lastRealtimeDeliveryMs !== null ? `${snap.lastRealtimeDeliveryMs} ms` : 'Idle',
+    ],
+    ['Realtime Socket', snap.connectionState],
+    ['Stockfish Worker', snap.stockfishState],
+  ];
+
+  return (
+    <section className="rc-glass rounded-2xl p-6 space-y-4">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="font-display text-lg text-[#E8D5A3] flex items-center gap-2">
+          <Gauge className="w-4 h-4 text-[#D4AF37]" />
+          <span>Performance Diagnostics</span>
+        </h2>
+        <span className="text-[11px] font-mono text-[#9297A3]">
+          Rendered Frames: {snap.renderFramesTotal}
+        </span>
+      </div>
+      <div className="rc-neu-recessed rounded-xl p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-xs">
+        {metrics.map(([label, value]) => (
+          <div key={label} className="flex items-center justify-between gap-2 py-0.5">
+            <span className="text-[#9297A3]">{label}</span>
+            <span className="font-mono tabular-nums text-[#E8D5A3]">{value}</span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 /* ===========================
    4. SETTINGS VIEW
    =========================== */
@@ -1225,7 +1285,22 @@ export function SettingsView({ onGoogleSignIn }: { onGoogleSignIn: () => void })
     const next = { ...preferences, [key]: val };
     setPreferences({ [key]: val });
     audioEngine.updatePreferences(next);
+    if (
+      key === 'graphicsQuality' ||
+      key === 'animationSpeed' ||
+      key === 'showPerformanceHud' ||
+      key === 'showPerformanceDiagnostics'
+    ) {
+      saveLocalPerformancePrefs({
+        graphicsQuality: next.graphicsQuality,
+        animationSpeed: next.animationSpeed,
+        showPerformanceHud: next.showPerformanceHud,
+        showPerformanceDiagnostics: next.showPerformanceDiagnostics,
+      });
+    }
   };
+
+  const activeAnimPreset = getAnimationPresetFromSpeed(preferences.animationSpeed);
 
   const handleSaveCloud = async () => {
     if (!uid) {
@@ -1265,7 +1340,7 @@ export function SettingsView({ onGoogleSignIn }: { onGoogleSignIn: () => void })
       activeScreen="settings"
       onGoogleSignIn={onGoogleSignIn}
       title="Studio, Audio & Platform Settings"
-      subtitle="Fine-tune graphics quality, procedural soundscape channels, gameplay aids, privacy, and platform diagnostics."
+      subtitle="Fine-tune adaptive 3D performance, move animation pacing, procedural soundscape channels, privacy, and platform diagnostics."
     >
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Graphics & Gameplay */}
@@ -1275,15 +1350,15 @@ export function SettingsView({ onGoogleSignIn }: { onGoogleSignIn: () => void })
           <label className="block text-xs text-[#9297A3]">
             3D Rendering Quality
             <select
-              value={preferences.graphicsQuality}
+              value={normalizeGraphicsPreset(preferences.graphicsQuality)}
               onChange={(e) => updatePref('graphicsQuality', e.target.value as GraphicsQuality)}
               className="mt-1.5 w-full bg-[#08090D] border border-white/10 rounded-xl px-3 py-2.5 text-sm text-[#F4F4F5] focus:outline-none focus:border-[#D4AF37]"
             >
-              <option value="low">Low (Battery Saver)</option>
-              <option value="medium">Medium</option>
-              <option value="high">High (Recommended)</option>
-              <option value="ultra">Ultra</option>
-              <option value="cinematic">Cinematic</option>
+              <option value="auto">Auto Performance (Default — Adaptive)</option>
+              <option value="low">Performance (Battery Saver & Max FPS)</option>
+              <option value="medium">Balanced</option>
+              <option value="high">High</option>
+              <option value="ultra">Ultra Cinematic</option>
             </select>
           </label>
 
@@ -1295,18 +1370,37 @@ export function SettingsView({ onGoogleSignIn }: { onGoogleSignIn: () => void })
             </p>
           </div>
 
-          <label className="block text-xs text-[#9297A3]">
-            Piece Animation Speed ({preferences.animationSpeed.toFixed(1)}x)
-            <input
-              type="range"
-              min={0.5}
-              max={2}
-              step={0.1}
-              value={preferences.animationSpeed}
-              onChange={(e) => updatePref('animationSpeed', Number(e.target.value))}
-              className="w-full accent-[#D4AF37] mt-1.5"
-            />
-          </label>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs text-[#9297A3]">
+              <span>Piece Animation Speed</span>
+              <span className="font-mono text-[#E8D5A3]">
+                {activeAnimPreset.toUpperCase()} ({preferences.animationSpeed.toFixed(2)}x)
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {(
+                [
+                  ['instant', 'Instant'],
+                  ['fast', 'Fast'],
+                  ['standard', 'Standard'],
+                  ['cinematic', 'Cinematic'],
+                ] as Array<[AnimationPreset, string]>
+              ).map(([preset, label]) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => updatePref('animationSpeed', getSpeedFromAnimationPreset(preset))}
+                  className={`py-2 px-2 rounded-lg text-xs font-medium border cursor-pointer transition-colors ${
+                    activeAnimPreset === preset
+                      ? 'bg-[#D4AF37]/20 border-[#D4AF37]/75 text-[#E8D5A3]'
+                      : 'bg-[#08090D] border-white/10 text-[#9297A3] hover:text-[#F4F4F5]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
 
           <div className="space-y-3 pt-2">
             {(
@@ -1316,6 +1410,8 @@ export function SettingsView({ onGoogleSignIn }: { onGoogleSignIn: () => void })
                 ['autoOrientBoard', 'Auto-Orient Camera in Local 2-Player'],
                 ['highContrastBoard', 'High-Contrast Accessibility Board'],
                 ['reducedMotion', 'Reduced Motion (Instant Camera & Pieces)'],
+                ['showPerformanceHud', 'Show Compact Performance HUD Overlay'],
+                ['showPerformanceDiagnostics', 'Show Performance Diagnostics Panel'],
               ] as const
             ).map(([key, label]) => (
               <label
@@ -1502,6 +1598,8 @@ export function SettingsView({ onGoogleSignIn }: { onGoogleSignIn: () => void })
               )}
             </div>
           </section>
+
+          {preferences.showPerformanceDiagnostics && <PerformanceDiagnosticsCard />}
         </div>
       </div>
     </SubScreenShell>

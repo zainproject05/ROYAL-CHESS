@@ -1,4 +1,5 @@
 import type { Context } from '@netlify/functions';
+import { netlifyJsonResponse, netlifyPreflightResponse } from '../../src/backend/httpCors';
 import {
   handleAiProAnalyze,
   handleAiProExplain,
@@ -10,19 +11,23 @@ import {
 } from '../../src/serverAiPro';
 
 export default async function handler(req: Request, context: Context) {
+  if (req.method === 'OPTIONS') {
+    return netlifyPreflightResponse(req);
+  }
+
   const url = new URL(req.url);
   const tail = url.pathname.split('/').filter(Boolean).pop() || '';
 
   if (tail === 'status') {
     if (req.method !== 'GET' && req.method !== 'POST') {
-      return Response.json({ error: 'Method not allowed.' }, { status: 405 });
+      return netlifyJsonResponse(req, { error: 'Method not allowed.' }, 405);
     }
   } else if (['unlock', 'lock', 'analyze', 'tablebase', 'explain', 'vision'].includes(tail)) {
     if (req.method !== 'POST') {
-      return Response.json({ error: 'Method not allowed.' }, { status: 405 });
+      return netlifyJsonResponse(req, { error: 'Method not allowed.' }, 405);
     }
   } else {
-    return Response.json({ error: 'Unknown AI PRO endpoint.' }, { status: 404 });
+    return netlifyJsonResponse(req, { error: 'Unknown AI PRO endpoint.' }, 404);
   }
 
   const body =
@@ -44,5 +49,5 @@ export default async function handler(req: Request, context: Context) {
   else if (tail === 'explain') res = await handleAiProExplain(ctx);
   else res = await handleAiProVision(ctx);
 
-  return Response.json(res.body, { status: res.status });
+  return netlifyJsonResponse(req, res.body, res.status);
 }

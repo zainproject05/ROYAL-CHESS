@@ -1,6 +1,6 @@
 {
   "name": "ROYAL CHESS",
-  "description": "Every Move Defines Your Legacy. ROYAL CHESS — Grandmaster Luxury Edition V8.0 by ZAINPROJECT. Luxury 3D online multiplayer chess with 9,600 visual combinations, Supabase real-time matchmaking, Google Cloud OAuth, and Stockfish 19 NNUE.",
+  "description": "Every Move Defines Your Legacy. ROYAL CHESS — Grandmaster Luxury Edition V9.0 by ZAINPROJECT. Adaptive-performance luxury 3D online multiplayer chess with 9,600 visual combinations, optimistic Supabase real-time matchmaking, Google Cloud OAuth, and Stockfish 19 NNUE.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

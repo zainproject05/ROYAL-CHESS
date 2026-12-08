@@ -1296,7 +1296,7 @@ export async function handleDiagnostics(authHeader: string | undefined): Promise
       hardening004Applied &&
       storageBucketReady &&
       stockfishServerReady,
-    edition: 'ROYAL CHESS — Grandmaster Luxury Edition V8.0',
+    edition: 'ROYAL CHESS — Grandmaster Luxury Edition V8.1',
     expectedProjectRef: expectedRef,
     configuredProjectRef: configuredRef,
     projectRefMatches: configuredRef === expectedRef,

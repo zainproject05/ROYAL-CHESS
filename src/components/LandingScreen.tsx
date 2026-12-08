@@ -134,7 +134,7 @@ export function LandingScreen({
             className="max-w-xl my-auto"
           >
             <p className="text-[11px] font-semibold tracking-[0.28em] text-[#D4AF37] uppercase mb-2.5">
-              Grandmaster Luxury Edition V8.0
+              Grandmaster Luxury Edition V8.1
             </p>
             <h1
               className="font-display text-4xl sm:text-5xl md:text-6xl font-bold tracking-wide text-[#F4F4F5] leading-[1.06]"

@@ -20,12 +20,41 @@ import {
   verifyUniversalPasscode,
 } from './serverAiPro';
 import {
+  buildSlimGameStateFromRow,
   generateCryptographicRoomCode,
   handleAuthorizedTimeoutSweep,
   handleDiagnostics,
   isValidUuid,
 } from './backend/gameHandlers';
+import { isServerStockfishReady as isLightweightStockfishReady } from './backend/stockfishCheck';
+import { createInitialGameState, validateAndApplyMove } from './shared/chessRules';
+import { useGameStore } from './store/useGameStore';
+import {
+  generateMoveIdempotencyKey,
+  reconcileRealtimeGameRow,
+} from './services/realtimeMultiplayer';
+import {
+  AdaptiveQualityController,
+  computeMoveAnimationDurationSec,
+  detectInitialAutoTier,
+  getAnimationPresetFromSpeed,
+  getSpeedFromAnimationPreset,
+  normalizeGraphicsPreset,
+  resolveGraphicsTier,
+} from './lib/perfMonitor';
+import { clearPieceCaches, getPieceMergedGeometries } from './three/pieces';
+import { getSquareFromWorldPoint, squareToWorldPos } from './three/tables';
+import { BotWorkerController } from './lib/botController';
 import { computeHomography, fenToRows, parsePgnToPosition, rowsToFen } from './lib/visionPipeline';
+import {
+  buildOAuthRedirectUrl,
+  buildRoomInviteUrl,
+  PRODUCTION_APP_ORIGIN,
+  PRODUCTION_OAUTH_REDIRECT_URL,
+  resolveAppOrigin,
+  stripProcessedOAuthParams,
+} from './shared/urlConfig';
+import { isAllowedCorsOrigin, resolveBackendAppUrl } from './backend/httpCors';
 import healthFn from '../netlify/functions/health';
 import diagnosticsFn from '../netlify/functions/diagnostics';
 import gamesFn from '../netlify/functions/games';
@@ -267,9 +296,10 @@ test('Netlify functions enforce strict HTTP methods, 404 unknown tails, and auth
 
   const hGet = await healthFn(new Request('https://example.com/api/health', { method: 'GET' }), stubCtx);
   assert.equal(hGet.status, 200);
-  const hBody = (await hGet.json()) as { ok: boolean; brand: string };
+  const hBody = (await hGet.json()) as { ok: boolean; brand: string; appOrigin: string };
   assert.equal(hBody.ok, true);
-  assert.match(hBody.brand, /V8\.0/);
+  assert.match(hBody.brand, /V9\.0/);
+  assert.equal(hBody.appOrigin, resolveBackendAppUrl());
 
   const hPost = await healthFn(new Request('https://example.com/api/health', { method: 'POST' }), stubCtx);
   assert.equal(hPost.status, 405);
@@ -306,3 +336,394 @@ test('Netlify functions enforce strict HTTP methods, 404 unknown tails, and auth
   const aiStatus = await aiProFn(new Request('https://example.com/api/ai-pro/status', { method: 'GET' }), stubCtx);
   assert.equal(aiStatus.status, 200);
 });
+
+test('V8.1 OAuth redirect and room invite URL builders enforce https://royalchesszenn.netlify.app in production', () => {
+  assert.equal(buildOAuthRedirectUrl(PRODUCTION_APP_ORIGIN), PRODUCTION_OAUTH_REDIRECT_URL);
+  assert.equal(
+    buildOAuthRedirectUrl('https://deploy-preview-14--royalchesszenn.netlify.app'),
+    'https://deploy-preview-14--royalchesszenn.netlify.app/'
+  );
+  // Outdated legacy domain must always rewrite to official production domain
+  assert.equal(
+    buildOAuthRedirectUrl('https://royalchess.netlify.app'),
+    'https://royalchesszenn.netlify.app/'
+  );
+  // Local dev works only when browser origin itself is localhost/127.0.0.1
+  assert.equal(buildOAuthRedirectUrl('http://localhost:3000'), 'http://localhost:3000/');
+  // Absent or unrecognized origins must never fall back to localhost
+  assert.equal(resolveAppOrigin(undefined, 'http://localhost:3000'), 'https://royalchesszenn.netlify.app');
+  assert.equal(buildOAuthRedirectUrl('https://untrusted.example.com'), 'https://royalchesszenn.netlify.app/');
+
+  assert.equal(
+    buildRoomInviteUrl('ab12cd', 'https://royalchesszenn.netlify.app'),
+    'https://royalchesszenn.netlify.app/?room=AB12CD'
+  );
+  assert.equal(
+    buildRoomInviteUrl('ab12cd', 'https://royalchess.netlify.app'),
+    'https://royalchesszenn.netlify.app/?room=AB12CD'
+  );
+});
+
+test('V8.1 PKCE OAuth URL cleanup removes auth params while preserving pending room codes', () => {
+  const withRoom = stripProcessedOAuthParams(
+    'https://royalchesszenn.netlify.app/?code=pkce-123&state=abc&room=XY78KM'
+  );
+  assert.equal(withRoom.hadOAuthParams, true);
+  assert.equal(withRoom.oauthError, null);
+  assert.equal(withRoom.cleanedHref, 'https://royalchesszenn.netlify.app/?room=XY78KM');
+
+  const withErr = stripProcessedOAuthParams(
+    'https://royalchesszenn.netlify.app/?error=access_denied&error_description=User+cancelled'
+  );
+  assert.equal(withErr.hadOAuthParams, true);
+  assert.equal(withErr.oauthError, 'User cancelled');
+  assert.equal(withErr.cleanedHref, 'https://royalchesszenn.netlify.app/');
+
+  const withHash = stripProcessedOAuthParams(
+    'https://royalchesszenn.netlify.app/#access_token=tok&refresh_token=ref'
+  );
+  assert.equal(withHash.hadOAuthParams, true);
+  assert.equal(withHash.cleanedHref, 'https://royalchesszenn.netlify.app/');
+});
+
+test('V8.1 CORS policy allows official production origin and rejects legacy/untrusted origins', async () => {
+  const prevAppUrl = process.env.APP_URL;
+  try {
+    process.env.APP_URL = 'https://royalchess.netlify.app';
+    assert.equal(resolveBackendAppUrl(), 'https://royalchesszenn.netlify.app');
+
+    delete process.env.APP_URL;
+    assert.equal(resolveBackendAppUrl(), 'https://royalchesszenn.netlify.app');
+
+    assert.equal(
+      isAllowedCorsOrigin('https://royalchesszenn.netlify.app'),
+      'https://royalchesszenn.netlify.app'
+    );
+    assert.equal(
+      isAllowedCorsOrigin('https://deploy-preview-8--royalchesszenn.netlify.app'),
+      'https://deploy-preview-8--royalchesszenn.netlify.app'
+    );
+    assert.equal(isAllowedCorsOrigin('http://localhost:3000'), 'http://localhost:3000');
+    assert.equal(isAllowedCorsOrigin('https://royalchess.netlify.app'), null);
+    assert.equal(isAllowedCorsOrigin('https://evil.example.org'), null);
+
+    const stubCtx = { ip: '127.0.0.31' } as never;
+    const okPreflight = await healthFn(
+      new Request('https://royalchesszenn.netlify.app/api/health', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://royalchesszenn.netlify.app' },
+      }),
+      stubCtx
+    );
+    assert.equal(okPreflight.status, 204);
+    assert.equal(
+      okPreflight.headers.get('Access-Control-Allow-Origin'),
+      'https://royalchesszenn.netlify.app'
+    );
+
+    const blockedPreflight = await healthFn(
+      new Request('https://royalchesszenn.netlify.app/api/health', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://royalchess.netlify.app' },
+      }),
+      stubCtx
+    );
+    assert.equal(blockedPreflight.status, 204);
+    assert.equal(blockedPreflight.headers.get('Access-Control-Allow-Origin'), null);
+  } finally {
+    if (prevAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = prevAppUrl;
+  }
+});
+
+function makeTestGame(id = '550e8400-e29b-41d4-a716-446655440001') {
+  return createInitialGameState({
+    id,
+    mode: 'ranked',
+    category: 'blitz',
+    timeControlId: 'blitz_5_3',
+    initialMs: 300000,
+    incrementMs: 3000,
+    nowMs: 1_700_000_000_000,
+    white: {
+      uid: 'white-uid-1',
+      username: 'WhiteGM',
+      displayName: 'White Grandmaster',
+      avatarUrl: '',
+      rating: 1650,
+      connected: true,
+      disconnectedAtMs: null,
+    },
+    black: {
+      uid: 'black-uid-2',
+      username: 'BlackGM',
+      displayName: 'Black Grandmaster',
+      avatarUrl: '',
+      rating: 1640,
+      connected: true,
+      disconnectedAtMs: null,
+    },
+  });
+}
+
+test('V9.0 store optimistic moves, slim server merge, stale seq guard, and rollback recover cleanly', () => {
+  const initial = makeTestGame();
+  const move1 = validateAndApplyMove(initial, 'white-uid-1', { from: 'e2', to: 'e4', expectedSeq: 0 }, 1_700_000_001_000);
+  assert.equal(move1.ok, true);
+  const move2 = validateAndApplyMove(move1.state, 'black-uid-2', { from: 'c7', to: 'c5', expectedSeq: 1 }, 1_700_000_002_000);
+  assert.equal(move2.ok, true);
+
+  const store = useGameStore.getState();
+  store.setActiveGame(null);
+  store.setPendingOptimisticMove(null);
+
+  // Authoritative base state with 2 full moves
+  store.setActiveGame(move2.state);
+  assert.equal(useGameStore.getState().activeGame?.moves.length, 2);
+
+  // Optimistic move 3 by White
+  const idem = generateMoveIdempotencyKey(initial.id, 2);
+  assert.ok(idem.startsWith('mv_2_'));
+  const optMove3 = validateAndApplyMove(move2.state, 'white-uid-1', { from: 'g1', to: 'f3', expectedSeq: 2 }, 1_700_000_003_000);
+  assert.equal(optMove3.ok, true);
+  store.setPendingOptimisticMove({
+    gameId: initial.id,
+    expectedSeq: 2,
+    idempotencyKey: idem,
+    snapshot: move2.state,
+  });
+  store.setActiveGame(optMove3.state, 1_700_000_003_000, { isOptimistic: true });
+  assert.equal(useGameStore.getState().activeGame?.moveSeq, 3);
+  assert.equal(useGameStore.getState().activeGame?.moves.length, 3);
+
+  // Slim authoritative server response for move 3 (empty historical profiles/moves except delta) must preserve full move list and player names
+  const slimMove3 = buildSlimGameStateFromRow({
+    id: initial.id,
+    mode: initial.mode,
+    category: initial.category,
+    time_control_id: initial.timeControlId,
+    initial_ms: initial.initialMs,
+    increment_ms: initial.incrementMs,
+    white_user_id: initial.white.uid,
+    black_user_id: initial.black.uid,
+    white_rating_snapshot: 1650,
+    black_rating_snapshot: 1640,
+    fen: optMove3.state.fen,
+    pgn: optMove3.state.pgn,
+    turn: optMove3.state.turn,
+    status: optMove3.state.status,
+    move_seq: 3,
+    fen_history: optMove3.state.fenHistory,
+    white_remaining_ms: optMove3.state.whiteRemainingMs,
+    black_remaining_ms: optMove3.state.blackRemainingMs,
+    last_move_at: new Date(1_700_000_003_000).toISOString(),
+    started_at: new Date(initial.startedAtMs).toISOString(),
+  });
+  slimMove3.moves = optMove3.move ? [optMove3.move] : [];
+  store.setActiveGame(slimMove3, 1_700_000_003_100);
+  const mergedAfterServer = useGameStore.getState().activeGame!;
+  assert.equal(mergedAfterServer.moves.length, 3);
+  assert.equal(mergedAfterServer.white.username, 'WhiteGM');
+  assert.equal(mergedAfterServer.black.username, 'BlackGM');
+  // Authoritative confirmation clears pending optimistic token so it cannot roll back afterward
+  assert.equal(useGameStore.getState().pendingOptimisticMove, null);
+  assert.equal(store.rollbackOptimisticMove(initial.id, idem), false);
+
+  // Stale moveSeq update must be ignored unless forceRollback is true
+  store.setActiveGame(move1.state);
+  assert.equal(useGameStore.getState().activeGame?.moveSeq, 3);
+
+  // Unconfirmed optimistic move 4 rejected -> rollback restores authoritative moveSeq 3
+  const idem4 = generateMoveIdempotencyKey(initial.id, 3);
+  const optMove4 = validateAndApplyMove(mergedAfterServer, 'black-uid-2', { from: 'e7', to: 'e6', expectedSeq: 3 }, 1_700_000_004_000);
+  assert.equal(optMove4.ok, true);
+  store.setPendingOptimisticMove({
+    gameId: initial.id,
+    expectedSeq: 3,
+    idempotencyKey: idem4,
+    snapshot: mergedAfterServer,
+  });
+  store.setActiveGame(optMove4.state, 1_700_000_004_000, { isOptimistic: true });
+  assert.equal(useGameStore.getState().activeGame?.moveSeq, 4);
+
+  const rolledBack = store.rollbackOptimisticMove(initial.id, idem4);
+  assert.equal(rolledBack, true);
+  assert.equal(useGameStore.getState().activeGame?.moveSeq, 3);
+  assert.equal(useGameStore.getState().pendingOptimisticMove, null);
+
+  // Explicit forceRollback overrides stale-seq guard when resyncing
+  store.setActiveGame(move2.state, undefined, { forceRollback: true });
+  assert.equal(useGameStore.getState().activeGame?.moveSeq, 2);
+
+  store.setActiveGame(null);
+});
+
+test('V9.0 Realtime reconciliation patches sequential updates without HTTP sync and flags gaps', () => {
+  const initial = makeTestGame();
+  const move1 = validateAndApplyMove(initial, 'white-uid-1', { from: 'e2', to: 'e4', expectedSeq: 0 }, 1_700_000_001_000);
+  assert.equal(move1.ok, true);
+  const move2 = validateAndApplyMove(move1.state, 'black-uid-2', { from: 'e7', to: 'e5', expectedSeq: 1 }, 1_700_000_002_000);
+  assert.equal(move2.ok, true);
+
+  // Self-echo with identical move_seq and metadata -> ignore
+  const selfEcho = reconcileRealtimeGameRow(move1.state, {
+    id: initial.id,
+    move_seq: 1,
+    status: 'active',
+    draw_offer_by: null,
+    rematch_requests: [],
+  });
+  assert.equal(selfEcho.kind, 'ignore');
+
+  // Metadata-only update (draw offer) -> patch in-place
+  const drawOffer = reconcileRealtimeGameRow(move1.state, {
+    id: initial.id,
+    move_seq: 1,
+    status: 'active',
+    draw_offer_by: 'w',
+    rematch_requests: [],
+  });
+  assert.equal(drawOffer.kind, 'patched');
+  if (drawOffer.kind === 'patched') {
+    assert.equal(drawOffer.game.drawOfferBy, 'w');
+  }
+
+  // Sequential single-move advance -> patched without needing full sync
+  const sequential = reconcileRealtimeGameRow(move1.state, {
+    id: initial.id,
+    move_seq: 2,
+    fen: move2.state.fen,
+    pgn: move2.state.pgn,
+    turn: 'w',
+    status: 'active',
+    white_remaining_ms: move2.state.whiteRemainingMs,
+    black_remaining_ms: move2.state.blackRemainingMs,
+    last_move_at: new Date(1_700_000_002_000).toISOString(),
+  });
+  assert.equal(sequential.kind, 'patched');
+  if (sequential.kind === 'patched') {
+    assert.equal(sequential.game.moveSeq, 2);
+    assert.equal(sequential.game.moves.length, 2);
+    assert.equal(sequential.game.moves[1].san, 'e5');
+  }
+
+  // Sequence gap (> +1) -> needs_sync fallback
+  const gap = reconcileRealtimeGameRow(move1.state, {
+    id: initial.id,
+    move_seq: 4,
+    status: 'active',
+  });
+  assert.equal(gap.kind, 'needs_sync');
+});
+
+test('V9.0 slim server state preserves incremental PGN history across moves', () => {
+  const initial = makeTestGame();
+  const move1 = validateAndApplyMove(initial, 'white-uid-1', { from: 'd2', to: 'd4', expectedSeq: 0 }, 1_700_000_001_000);
+  const move2 = validateAndApplyMove(move1.state, 'black-uid-2', { from: 'd7', to: 'd5', expectedSeq: 1 }, 1_700_000_002_000);
+
+  const slimBeforeMove3 = buildSlimGameStateFromRow({
+    id: initial.id,
+    mode: initial.mode,
+    category: initial.category,
+    time_control_id: initial.timeControlId,
+    initial_ms: initial.initialMs,
+    increment_ms: initial.incrementMs,
+    white_user_id: initial.white.uid,
+    black_user_id: initial.black.uid,
+    white_rating_snapshot: 1650,
+    black_rating_snapshot: 1640,
+    fen: move2.state.fen,
+    pgn: move2.state.pgn,
+    turn: 'w',
+    status: 'active',
+    move_seq: 2,
+    fen_history: move2.state.fenHistory,
+    white_remaining_ms: move2.state.whiteRemainingMs,
+    black_remaining_ms: move2.state.blackRemainingMs,
+    last_move_at: new Date(1_700_000_002_000).toISOString(),
+    started_at: new Date(initial.startedAtMs).toISOString(),
+  });
+  assert.equal(slimBeforeMove3.moves.length, 0);
+
+  const move3 = validateAndApplyMove(slimBeforeMove3, 'white-uid-1', { from: 'c2', to: 'c4', expectedSeq: 2 }, 1_700_000_003_000);
+  assert.equal(move3.ok, true);
+  assert.equal(move3.state.pgn, '1. d4 d5 2. c4');
+});
+
+test('V9.0 adaptive quality controller, tier resolution, and animation presets behave deterministically', () => {
+  assert.equal(normalizeGraphicsPreset(undefined), 'auto');
+  assert.equal(normalizeGraphicsPreset('cinematic'), 'ultra');
+  assert.equal(detectInitialAutoTier({ isSoftwareGl: true }), 'low');
+  assert.equal(detectInitialAutoTier({ deviceMemoryGb: 2, hardwareConcurrency: 4 }), 'low');
+  assert.equal(detectInitialAutoTier({ isMobileViewport: true, deviceMemoryGb: 8, hardwareConcurrency: 8 }), 'medium');
+  assert.equal(detectInitialAutoTier({ deviceMemoryGb: 8, hardwareConcurrency: 8, isMobileViewport: false }), 'high');
+  assert.equal(resolveGraphicsTier('auto', 'high', true), 'low');
+  assert.equal(resolveGraphicsTier('ultra', 'medium', false), 'ultra');
+
+  assert.equal(getAnimationPresetFromSpeed(0), 'instant');
+  assert.equal(getAnimationPresetFromSpeed(1.5), 'fast');
+  assert.equal(getAnimationPresetFromSpeed(1.0), 'standard');
+  assert.equal(getAnimationPresetFromSpeed(0.65), 'cinematic');
+  assert.equal(getSpeedFromAnimationPreset('fast'), 1.5);
+  assert.equal(computeMoveAnimationDurationSec(1.5, true, 'normal'), 0);
+  assert.equal(computeMoveAnimationDurationSec(0, false, 'capture'), 0);
+  assert.ok(computeMoveAnimationDurationSec(1.5, false, 'normal') < computeMoveAnimationDurationSec(0.65, false, 'normal'));
+
+  const controller = new AdaptiveQualityController('high', 5000);
+  // 2 consecutive slow windows past cooldown steps down high -> medium
+  assert.equal(controller.evaluateSample(34, 24, 10_000, false), null);
+  assert.equal(controller.evaluateSample(36, 24, 11_000, false), 'medium');
+  // Within cooldown -> no further change
+  assert.equal(controller.evaluateSample(40, 24, 12_000, false), null);
+  // After cooldown, 4 consecutive fast windows steps up medium -> high
+  assert.equal(controller.evaluateSample(9, 30, 18_000, false), null);
+  assert.equal(controller.evaluateSample(9, 30, 18_500, false), null);
+  assert.equal(controller.evaluateSample(9, 30, 19_000, false), null);
+  assert.equal(controller.evaluateSample(9, 30, 19_500, false), 'high');
+});
+
+test('V9.0 Three.js geometry merging and O(1) board picking produce exact valid results', () => {
+  clearPieceCaches();
+  const pieceTypes = ['p', 'r', 'n', 'b', 'q', 'k'] as const;
+  const lods = ['low', 'medium', 'high'] as const;
+  for (const lod of lods) {
+    for (const type of pieceTypes) {
+      const merged = getPieceMergedGeometries(type, 'sovereign', lod);
+      assert.ok(merged.bodyGeo.getAttribute('position').count > 0, `Expected non-empty bodyGeo for ${type}/${lod}`);
+      assert.ok(merged.accentGeo && merged.accentGeo.getAttribute('position').count > 0);
+    }
+  }
+  // Cache hit returns exact same object reference
+  const hitA = getPieceMergedGeometries('q', 'obsidian', 'medium');
+  const hitB = getPieceMergedGeometries('q', 'obsidian', 'medium');
+  assert.equal(hitA, hitB);
+  clearPieceCaches();
+
+  // O(1) picking maps all 64 square centers back to their exact algebraic names
+  for (let file = 0; file < 8; file++) {
+    for (let rank = 0; rank < 8; rank++) {
+      const pos = squareToWorldPos(file, rank);
+      const picked = getSquareFromWorldPoint(pos.x, pos.z);
+      const expected = `${'abcdefgh'[file]}${rank + 1}`;
+      assert.equal(picked, expected);
+    }
+  }
+  assert.equal(getSquareFromWorldPoint(12, 0), null);
+  assert.equal(getSquareFromWorldPoint(0, -12), null);
+});
+
+test('V9.0 worker lifecycle, lightweight Stockfish check, and metadata invariants hold', () => {
+  const controller = new BotWorkerController();
+  assert.equal(controller.isRunning(), false);
+  controller.cancelPending();
+  controller.terminate();
+  assert.equal(controller.isRunning(), false);
+
+  assert.equal(isLightweightStockfishReady(), true);
+
+  const metadataRaw = fs.readFileSync('metadata.json', 'utf8');
+  const metadata = JSON.parse(metadataRaw) as { name: string; description: string };
+  assert.equal(metadata.name, 'ROYAL CHESS');
+  assert.match(metadata.description, /V9\.0/);
+});
+

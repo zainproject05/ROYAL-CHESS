@@ -1,9 +1,13 @@
 import type { Context } from '@netlify/functions';
 import { handleRoomEndpoint } from '../../src/backend/gameHandlers';
+import { netlifyJsonResponse, netlifyPreflightResponse } from '../../src/backend/httpCors';
 
 export default async function handler(req: Request, _context: Context) {
+  if (req.method === 'OPTIONS') {
+    return netlifyPreflightResponse(req);
+  }
   if (req.method !== 'POST') {
-    return Response.json({ error: 'Method not allowed.' }, { status: 405 });
+    return netlifyJsonResponse(req, { error: 'Method not allowed.' }, 405);
   }
   const url = new URL(req.url);
   const tail = url.pathname.split('/').filter(Boolean).pop() || '';
@@ -12,9 +16,9 @@ export default async function handler(req: Request, _context: Context) {
 
   const allowed = ['create', 'join', 'get', 'ready', 'start', 'leave', 'challenge'] as const;
   if (!allowed.includes(tail as (typeof allowed)[number])) {
-    return Response.json({ error: 'Unknown rooms action.' }, { status: 404 });
+    return netlifyJsonResponse(req, { error: 'Unknown rooms action.' }, 404);
   }
 
   const res = await handleRoomEndpoint(tail as (typeof allowed)[number], auth, body);
-  return Response.json(res.body, { status: res.status });
+  return netlifyJsonResponse(req, res.body, res.status);
 }

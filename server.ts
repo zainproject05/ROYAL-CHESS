@@ -4,6 +4,7 @@ import http from 'http';
 import path from 'path';
 import fs from 'fs';
 import { createServer as createViteServer } from 'vite';
+import { isAllowedCorsOrigin, resolveBackendAppUrl } from './src/backend/httpCors';
 import { isServerSupabaseConfigured } from './src/backend/supabaseAdmin';
 import {
   handleAuthorizedTimeoutSweep,
@@ -42,10 +43,29 @@ async function startServer() {
     timer.unref();
   }
 
+  app.use('/api', (req, res, next) => {
+    const allowedOrigin = isAllowedCorsOrigin(req.headers.origin);
+    res.setHeader('Vary', 'Origin');
+    if (allowedOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-AI-Pro-Token, X-Cron-Secret'
+      );
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
-      brand: 'ROYAL CHESS — Grandmaster Luxury Edition V8.0',
+      brand: 'ROYAL CHESS — Grandmaster Luxury Edition V9.0',
+      appOrigin: resolveBackendAppUrl(),
       supabaseConfigured: isServerSupabaseConfigured,
       serverNowMs: Date.now(),
     });

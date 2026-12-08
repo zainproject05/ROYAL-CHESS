@@ -1,4 +1,4 @@
-# ROYAL CHESS — Grandmaster Luxury Edition V8.0
+# ROYAL CHESS — Grandmaster Luxury Edition V9.0
 
 *Every Move Defines Your Legacy.*  
 Developed by **ZAINPROJECT** (`@2026 - ROYAL CHESS BY ZAINPROJECT`)
@@ -30,6 +30,7 @@ Developed by **ZAINPROJECT** (`@2026 - ROYAL CHESS BY ZAINPROJECT`)
    AI_PRO_SESSION_SECRET="random-64-char-hex-secret"
    GEMINI_API_KEY="optional-gemini-key"
    CRON_SECRET="optional-timeout-sweep-secret"
+   # Use http://localhost:3000 in local .env, and https://royalchesszenn.netlify.app in Netlify production
    APP_URL="http://localhost:3000"
    ```
 3. Run the development server (port `3000`):
@@ -41,7 +42,7 @@ Developed by **ZAINPROJECT** (`@2026 - ROYAL CHESS BY ZAINPROJECT`)
 
 ## Supabase Production Checklist (`sawghziqrnrzeaylpykg`)
 
-> Migrations `001`–`004` are already executed in production. **Do not drop, truncate, or re-run `001`–`004`.**
+> Migrations `001`–`004` are installed in production. **Do not drop, truncate, or re-run `001`–`004`.** Forward-only Migration `005` adds `'auto'` to `user_preferences.graphics_quality` while keeping `ensure_player_bootstrap` and `extensions.gen_random_bytes` intact.
 
 1. Verify **Database → Replication** (`supabase_realtime`) includes all 10 tables:
    - `games`, `game_moves`, `game_messages`, `game_rooms`, `room_members`, `friend_requests`, `friendships`, `game_invitations`, `notifications`, `matchmaking_queue`
@@ -53,16 +54,16 @@ Developed by **ZAINPROJECT** (`@2026 - ROYAL CHESS BY ZAINPROJECT`)
 
 1. In **Google Cloud Console → APIs & Services → Credentials**, create an **OAuth 2.0 Client ID (Web application)**:
    - **Authorized JavaScript origins**:
-     - `http://localhost:3000`
-     - `https://YOUR_NETLIFY_SITE.netlify.app` (and any custom domain)
+     - `https://royalchesszenn.netlify.app`
+     - `http://localhost:3000` (local development only)
    - **Authorized redirect URIs**:
      - `https://sawghziqrnrzeaylpykg.supabase.co/auth/v1/callback`
 2. In **Supabase → Authentication → Sign In / Providers → Google**, paste your Client ID and Client Secret and save.
 3. In **Supabase → Authentication → URL Configuration**:
-   - **Site URL**: `https://YOUR_NETLIFY_SITE.netlify.app` (or `http://localhost:3000` during local testing)
+   - **Site URL**: `https://royalchesszenn.netlify.app`
    - **Redirect URLs**:
-     - `http://localhost:3000/**`
-     - `https://YOUR_NETLIFY_SITE.netlify.app/**`
+     - `https://royalchesszenn.netlify.app/**`
+     - `http://localhost:3000/**` (local development only)
 
 ---
 
@@ -73,7 +74,7 @@ Developed by **ZAINPROJECT** (`@2026 - ROYAL CHESS BY ZAINPROJECT`)
    ```bash
    git status
    git add .
-   git commit -m "feat: ROYAL CHESS V8.0 production stabilisation and Netlify release"
+   git commit -m "feat: ROYAL CHESS V9.0 ultra performance optimization and latency reduction"
    git push origin main
    ```
 3. In **Netlify → Add new site → Import an existing project** (`ROYAL-CHESS`):
@@ -87,7 +88,7 @@ Developed by **ZAINPROJECT** (`@2026 - ROYAL CHESS BY ZAINPROJECT`)
    - `SUPABASE_SECRET_KEY`
    - `AI_PRO_ACCESS_PASSCODE`
    - `AI_PRO_SESSION_SECRET`
-   - `APP_URL`
+   - `APP_URL` (`https://royalchesszenn.netlify.app`)
    - `GEMINI_API_KEY` (optional, required for Cloud AI Vision photo scan)
    - `CRON_SECRET` (optional)
 

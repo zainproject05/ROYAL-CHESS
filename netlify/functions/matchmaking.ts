@@ -1,9 +1,13 @@
 import type { Context } from '@netlify/functions';
 import { handleMatchmakingJoin, handleMatchmakingLeave } from '../../src/backend/gameHandlers';
+import { netlifyJsonResponse, netlifyPreflightResponse } from '../../src/backend/httpCors';
 
 export default async function handler(req: Request, _context: Context) {
+  if (req.method === 'OPTIONS') {
+    return netlifyPreflightResponse(req);
+  }
   if (req.method !== 'POST') {
-    return Response.json({ error: 'Method not allowed.' }, { status: 405 });
+    return netlifyJsonResponse(req, { error: 'Method not allowed.' }, 405);
   }
   const url = new URL(req.url);
   const tail = url.pathname.split('/').filter(Boolean).pop() || '';
@@ -15,5 +19,5 @@ export default async function handler(req: Request, _context: Context) {
   else if (tail === 'join') res = await handleMatchmakingJoin(auth, body);
   else res = { status: 404, body: { error: 'Unknown matchmaking endpoint.' } };
 
-  return Response.json(res.body, { status: res.status });
+  return netlifyJsonResponse(req, res.body, res.status);
 }
