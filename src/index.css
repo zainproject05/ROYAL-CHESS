@@ -1,0 +1,151 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cinzel", "Plus Jakarta Sans", serif;
+  --font-sans: "Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    background-color: #08090D;
+    color: #F4F4F5;
+    font-family: var(--font-sans);
+  }
+}
+
+/* Grandmaster Luxury Obsidian & Gold Glassmorphism Surfaces (No backdrop-filter over WebGL) */
+.rc-glass,
+.rg-glass {
+  background: linear-gradient(155deg, rgba(20, 22, 30, 0.94) 0%, rgba(10, 12, 17, 0.96) 100%);
+  border: 1px solid rgba(212, 175, 55, 0.24);
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+.rc-glass-panel,
+.rg-glass-panel {
+  background: linear-gradient(160deg, rgba(16, 18, 25, 0.95) 0%, rgba(9, 10, 15, 0.97) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow:
+    0 20px 50px rgba(0, 0, 0, 0.78),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.rc-neu-surface,
+.rg-neu-surface {
+  background: linear-gradient(145deg, #151821 0%, #0D0F15 100%);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow:
+    10px 10px 24px rgba(0, 0, 0, 0.72),
+    -4px -4px 14px rgba(255, 255, 255, 0.03),
+    inset 0 1px 0 rgba(232, 213, 163, 0.08);
+}
+
+.rc-neu-recessed,
+.rg-neu-recessed {
+  background: #0A0C11;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow:
+    inset 4px 4px 10px rgba(0, 0, 0, 0.8),
+    inset -2px -2px 6px rgba(255, 255, 255, 0.03);
+}
+
+.rc-btn-gold,
+.rg-btn-gold {
+  background: linear-gradient(135deg, #F0DFB0 0%, #D4AF37 52%, #9F7A1C 100%);
+  color: #08090D;
+  font-weight: 600;
+  border: 1px solid rgba(255, 240, 195, 0.45);
+  box-shadow:
+    0 8px 24px rgba(212, 175, 55, 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 160ms ease, filter 160ms ease;
+}
+
+.rc-btn-gold:hover,
+.rg-btn-gold:hover {
+  filter: brightness(1.06);
+  box-shadow:
+    0 12px 28px rgba(212, 175, 55, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+
+.rc-btn-gold:active,
+.rg-btn-gold:active {
+  transform: translateY(1px);
+}
+
+.rc-btn-neu,
+.rg-btn-neu {
+  background: linear-gradient(145deg, #191C26 0%, #101219 100%);
+  color: #F4F4F5;
+  border: 1px solid rgba(212, 175, 55, 0.2);
+  box-shadow:
+    6px 6px 14px rgba(0, 0, 0, 0.65),
+    -3px -3px 10px rgba(255, 255, 255, 0.03),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms ease;
+}
+
+.rc-btn-neu:hover,
+.rg-btn-neu:hover {
+  border-color: rgba(212, 175, 55, 0.52);
+}
+
+.rc-btn-neu:active,
+.rg-btn-neu:active {
+  transform: translateY(1px);
+}
+
+/* AI PRO Subtle Scanning Line */
+@keyframes rcScanLine {
+  0% {
+    transform: translateY(-100%);
+  }
+  100% {
+    transform: translateY(420%);
+  }
+}
+
+.rc-ai-scanner,
+.rg-ai-scanner {
+  position: relative;
+  overflow: hidden;
+}
+
+.rc-ai-scanner::after,
+.rg-ai-scanner::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent 0%, rgba(212, 175, 55, 0.55) 50%, rgba(16, 185, 129, 0.45) 100%);
+  animation: rcScanLine 4.5s linear infinite;
+  pointer-events: none;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(12, 14, 20, 0.6);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(212, 175, 55, 0.32);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 175, 55, 0.55);
+}

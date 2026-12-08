@@ -1,0 +1,87 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+  functions = "netlify/functions"
+
+[functions]
+  node_bundler = "esbuild"
+  included_files = ["node_modules/stockfish/**"]
+
+# API routes forwarded cleanly to Netlify serverless functions
+[[redirects]]
+  from = "/api/health"
+  to = "/.netlify/functions/health"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/diagnostics"
+  to = "/.netlify/functions/diagnostics"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/games/*"
+  to = "/.netlify/functions/games"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/matchmaking/*"
+  to = "/.netlify/functions/matchmaking"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/rooms/*"
+  to = "/.netlify/functions/rooms"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/chat/*"
+  to = "/.netlify/functions/chat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/ai-pro/*"
+  to = "/.netlify/functions/ai-pro"
+  status = 200
+  force = true
+
+# SPA Fallback for direct route refreshes & ?room=CODE invitation URLs
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+# Security & Caching Headers (compatible with Google OAuth popups/redirects & WASM)
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Frame-Options = "SAMEORIGIN"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+
+[[headers]]
+  for = "/stockfish/*.wasm"
+  [headers.values]
+    Content-Type = "application/wasm"
+    Cache-Control = "public, max-age=604800, immutable"
+
+[[headers]]
+  for = "/*.wasm"
+  [headers.values]
+    Content-Type = "application/wasm"
+    Cache-Control = "public, max-age=604800, immutable"
+
+[[headers]]
+  for = "/stockfish/*"
+  [headers.values]
+    Cache-Control = "public, max-age=604800, immutable"
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=604800, immutable"
